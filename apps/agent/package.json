@@ -4,13 +4,16 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node --watch --experimental-strip-types src/index.ts",
-    "start": "node --experimental-strip-types src/index.ts"
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts"
   },
   "dependencies": {
     "@isp-os/contracts": "*",
     "@isp-os/crypto": "*",
     "@isp-os/router-adapters": "*"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.2"
   },
   "optionalDependencies": {
     "ssh2": "^1.16.0"
