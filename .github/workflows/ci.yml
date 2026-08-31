@@ -1,0 +1,55 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  quality:
+    name: ci / unit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install (root, no workspace hoisting needed for unit tests)
+        run: npm install --workspaces=false --no-audit --no-fund --ignore-scripts
+      - name: Unit tests (domain, contracts, crypto, adapters)
+        run: npx vitest run
+      # Integration with a real Postgres (schema + partial index + seed):
+      # uncomment once secrets are configured in the repo.
+      # - name: Integration (Neon branch / Postgres service)
+      #   services:
+      #     postgres:
+      #       image: postgres:16
+      #       env: { POSTGRES_USER: ispos, POSTGRES_PASSWORD: ispos, POSTGRES_DB: isp_os }
+      #       ports: ['5432:5432']
+      #       options: >-
+      #         --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+      #   env:
+      #     DATABASE_URL: postgresql://ispos:ispos@localhost:5432/isp_os
+      #     MASTER_KEY: ${{ secrets.MASTER_KEY }}
+      #     AUTH_SECRET: ${{ secrets.AUTH_SECRET }}
+      #   run: |
+      #     npm install --no-audit --no-fund --ignore-scripts
+      #     npx prisma db push --schema packages/db/prisma/schema.prisma
+      #     psql "$DATABASE_URL" -f packages/db/prisma/sql/0001_one_active_subscription.sql
+      #     npm run db:seed
+
+  build:
+    name: ci / build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install all workspaces
+        run: npm install --no-audit --no-fund
+      - name: Build Next.js app
+        run: npm run build
+        env:
+          DATABASE_URL: postgresql://user:pass@localhost:5432/placeholder
+          AUTH_SECRET: ci-build-secret-ci-build-secret-ci-build
+          MASTER_KEY: vGmCJ1Yk2xJvDSZnM4NRCsxVb0zLh4D0QQ9cwlPDXm0=

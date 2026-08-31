@@ -1,0 +1,26 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "nextjs",
+  "regions": ["bom1"],
+  "functions": {
+    "app/api/v1/payments/callback/route.ts": { "maxDuration": 60 },
+    "app/api/v1/agent/telemetry/route.ts": { "maxDuration": 120, "memory": 1024 },
+    "app/api/v1/agent/commands/claim/route.ts": { "maxDuration": 60 },
+    "app/api/v1/events/stream/route.ts": { "maxDuration": 300 },
+    "app/api/cron/[job]/route.ts": { "maxDuration": 120 }
+  },
+  "crons": [
+    { "path": "/api/cron/outbox-relay", "schedule": "* * * * *" },
+    { "path": "/api/cron/expiry", "schedule": "*/5 * * * *" },
+    { "path": "/api/cron/fup", "schedule": "*/5 * * * *" },
+    { "path": "/api/cron/provision-retry", "schedule": "*/2 * * * *" },
+    { "path": "/api/cron/payment-reconcile", "schedule": "*/10 * * * *" },
+    { "path": "/api/cron/network-reconcile", "schedule": "*/15 * * * *" },
+    { "path": "/api/cron/usage-aggregate", "schedule": "*/15 * * * *" },
+    { "path": "/api/cron/router-health", "schedule": "*/5 * * * *" },
+    { "path": "/api/cron/agent-watchdog", "schedule": "*/5 * * * *" },
+    { "path": "/api/cron/session-cleanup", "schedule": "0 * * * *" },
+    { "path": "/api/cron/audit-verify", "schedule": "0 3 * * *" },
+    { "path": "/api/cron/db-maintenance", "schedule": "0 2 * * *" }
+  ]
+}

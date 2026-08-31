@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "paths": {
+      "@isp-os/contracts": ["../contracts/src/index.ts"],
+      "@isp-os/domain": ["../domain/src/index.ts"]
+    }
+  },
+  "include": ["src"]
+}

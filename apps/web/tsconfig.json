@@ -1,0 +1,21 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "jsx": "preserve",
+    "allowJs": true,
+    "noEmit": true,
+    "incremental": true,
+    "plugins": [{ "name": "next" }],
+    "paths": {
+      "@/*": ["./*"],
+      "@isp-os/contracts": ["../../packages/contracts/src/index.ts"],
+      "@isp-os/crypto": ["../../packages/crypto/src/index.ts"],
+      "@isp-os/domain": ["../../packages/domain/src/index.ts"],
+      "@isp-os/router-adapters": ["../../packages/router-adapters/src/index.ts"],
+      "@isp-os/db": ["../../packages/db/src/index.ts"]
+    }
+  },
+  "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
+  "exclude": ["node_modules"]
+}

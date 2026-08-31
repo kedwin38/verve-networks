@@ -1,0 +1,27 @@
+version: "3.9"
+# Local development stack: Postgres + the agent. Run `npm run dev` for the web app.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ispos
+      POSTGRES_PASSWORD: ispos
+      POSTGRES_DB: isp_os
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+
+  agent:
+    build: ./apps/agent
+    environment:
+      CONTROL_PLANE_URL: http://host.docker.internal:3000
+      AGENT_NAME: dev-agent
+      AGENT_ENROLL_SECRET: ${AGENT_ENROLL_SECRET:-dev-enroll-secret}
+      AGENT_STATE_DIR: /data
+    volumes: [agentstate:/data]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  agentstate:

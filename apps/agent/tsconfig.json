@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "paths": {
+      "@isp-os/contracts": ["../../packages/contracts/src/index.ts"],
+      "@isp-os/crypto": ["../../packages/crypto/src/index.ts"],
+      "@isp-os/router-adapters": ["../../packages/router-adapters/src/index.ts"]
+    }
+  },
+  "include": ["src"]
+}

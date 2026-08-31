@@ -1,0 +1,39 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+body {
+  @apply bg-noc-bg text-slate-200 antialiased;
+  font-feature-settings: 'tnum';
+}
+
+.panel {
+  @apply bg-noc-panel border border-noc-border rounded-lg;
+}
+
+.btn {
+  @apply inline-flex items-center justify-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium transition
+         disabled:opacity-50 disabled:cursor-not-allowed;
+}
+.btn-primary { @apply btn bg-sky-600 text-white hover:bg-sky-500; }
+.btn-ghost { @apply btn border border-noc-border text-slate-300 hover:bg-slate-800; }
+.btn-danger { @apply btn bg-red-600/90 text-white hover:bg-red-500; }
+
+.input {
+  @apply w-full rounded-md border border-noc-border bg-slate-900/70 px-3 py-1.5 text-sm text-slate-100
+         placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-sky-500;
+}
+
+.th { @apply px-3 py-2 text-left text-xs font-semibold uppercase tracking-wider text-slate-400; }
+.td { @apply px-3 py-2 text-sm text-slate-200; }
+.tr-hover { @apply hover:bg-slate-800/40; }
+
+.kpi {
+  @apply panel p-4 flex flex-col gap-1;
+}
+.kpi-label { @apply text-xs uppercase tracking-wide text-slate-400; }
+.kpi-value { @apply text-2xl font-semibold text-slate-100; }

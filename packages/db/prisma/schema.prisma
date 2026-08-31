@@ -1,0 +1,743 @@
+// ═══════════════════════════════════════════════════════════════════════════
+// ISP OS — Prisma schema (PostgreSQL / Neon)
+// Money  = integer minor units (KES, minorUnits=1). Timestamps = UTC (timestamptz).
+// Sensitive fields store AES-256-GCM envelope bundles (@isp-os/crypto).
+// Enum strings MUST match packages/contracts/src/states.ts exactly.
+// ═══════════════════════════════════════════════════════════════════════════
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────── enums (mirror contracts) ────────────────────────
+enum CustomerStatus {
+  PENDING
+  ACTIVE
+  SUSPENDED
+  BLOCKED
+  DELETED
+}
+enum AccountType {
+  REGISTERED
+  GUEST
+}
+enum SubscriptionStatus {
+  PENDING
+  ACTIVE
+  FUP
+  EXPIRED
+  SUSPENDED
+  CANCELLED
+  FAILED
+}
+enum ProvisionStatus {
+  NOT_REQUIRED
+  REQUESTED
+  QUEUED
+  APPLYING
+  VERIFYING
+  APPLIED
+  FAILED
+  RETRYING
+  PERMANENT_FAILURE
+}
+enum PaymentStatus {
+  INITIATED
+  PENDING
+  SUCCESS
+  FAILED
+  CANCELLED
+  REVERSED
+  REFUNDED
+}
+enum SessionStatus {
+  CREATED
+  AUTHENTICATING
+  AUTHENTICATED
+  AUTHORIZED
+  ONLINE
+  THROTTLED
+  DISCONNECTING
+  ENDED
+  AUTH_FAILED
+  PROVISIONING_FAILED
+  NETWORK_ERROR
+  ACCOUNT_EXPIRED
+}
+enum FupStatus {
+  NORMAL
+  WARNING
+  FUP_REACHED
+  THROTTLED
+}
+enum CommandStatus {
+  QUEUED
+  LEASED
+  EXECUTING
+  VERIFYING
+  SUCCESS
+  FAILED
+  RETRY_PENDING
+  PERMANENT_FAILURE
+  EXPIRED
+}
+enum JobStatus {
+  QUEUED
+  RUNNING
+  SUCCESS
+  FAILED
+  RETRYING
+  CANCELLED
+}
+enum RouterStatus {
+  ONLINE
+  DEGRADED
+  OFFLINE
+  AUTH_FAILED
+  UNREACHABLE
+  MAINTENANCE
+  UNKNOWN
+}
+enum PackageStatus {
+  DRAFT
+  ACTIVE
+  RETIRED
+}
+enum RoleName {
+  SUPER_ADMIN
+  NETWORK_ADMIN
+  BILLING_ADMIN
+  SUPPORT_AGENT
+  READ_ONLY
+  CUSTOMER
+}
+
+// ─────────────────────────── identity & tenancy ──────────────────────────────
+model Tenant {
+  id        String   @id @default(uuid())
+  name      String
+  slug      String   @unique
+  createdAt DateTime @default(now())
+  customers Customer[]
+  routers  Router[]
+  sites    Site[]
+}
+
+model Customer {
+  id             String         @id @default(uuid())
+  tenantId       String         @default("root")
+  tenant         Tenant?        @relation(fields: [tenantId], references: [id])
+  customerNumber String         @unique
+  phone          String         @unique
+  email          String?
+  status         CustomerStatus @default(PENDING)
+  accountType    AccountType    @default(REGISTERED)
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  lastLoginAt    DateTime?
+  metadata       Json?
+
+  credential     UserCredential?
+  guestSession   GuestSession?
+  devices        Device[]
+  payments       Payment[]
+  subscriptions  Subscription[]
+  sessions       Session[]
+  notifications  Notification[]
+  policyOverrides PolicyOverride[]
+
+  @@index([tenantId, status])
+}
+
+model UserCredential {
+  id             String   @id @default(uuid())
+  customerId     String   @unique
+  customer       Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  passwordHash   String
+  mfaSecretEnc   String?
+  failedAttempts Int      @default(0)
+  lockedUntil    DateTime?
+  updatedAt      DateTime @updatedAt
+}
+
+model GuestSession {
+  id             String   @id @default(uuid())
+  customerId     String   @unique
+  customer       Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  identifierKind String   // PHONE | MAC | IP | BROWSER | VOUCHER
+  identifier     String
+  routerId       String?
+  convertedAt    DateTime?
+  expiresAt      DateTime
+  createdAt      DateTime @default(now())
+
+  @@index([identifierKind, identifier])
+}
+
+model Device {
+  id        String    @id @default(uuid())
+  customerId String
+  customer  Customer  @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  mac       String
+  ip        String?
+  hostname  String?
+  vendor    String?
+  status    String    @default("ACTIVE")     // ACTIVE | BLOCKED | RETIRED
+  riskScore Int       @default(0)
+  firstSeen DateTime  @default(now())
+  lastSeen  DateTime?
+  sessions  Session[]
+
+  @@unique([customerId, mac])
+  @@index([mac])
+}
+
+// ─────────────────────────── admin & RBAC ────────────────────────────────────
+model AdminUser {
+  id           String    @id @default(uuid())
+  email        String    @unique
+  passwordHash String
+  displayName  String
+  isActive     Boolean   @default(true)
+  mfaSecretEnc String?
+  roles        AdminRole[]
+  createdAt    DateTime  @default(now())
+  lastLoginAt  DateTime?
+}
+
+model Role {
+  id          String           @id @default(uuid())
+  name        RoleName         @unique
+  description String?
+  permissions RolePermission[]
+  admins      AdminRole[]
+}
+model Permission {
+  id    String           @id @default(uuid())
+  key   String           @unique    // customer.read | package.write | payment.refund | router.manage | …
+  roles RolePermission[]
+}
+model RolePermission {
+  roleId       String
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permissionId String
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+  @@id([roleId, permissionId])
+}
+model AdminRole {
+  adminId String
+  admin   AdminUser @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  roleId  String
+  role    Role      @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  @@id([adminId, roleId])
+}
+
+// ─────────────────────────── network inventory ───────────────────────────────
+model Site {
+  id       String   @id @default(uuid())
+  tenantId String   @default("root")
+  tenant   Tenant?  @relation(fields: [tenantId], references: [id])
+  name     String
+  location String?
+  routers  Router[]
+}
+
+model Router {
+  id            String       @id @default(uuid())
+  tenantId      String       @default("root")
+  tenant        Tenant?      @relation(fields: [tenantId], references: [id])
+  siteId        String?
+  site          Site?        @relation(fields: [siteId], references: [id])
+  key           String       @unique                       // logical key "site-a-edge-1"
+  name          String
+  vendor        String                                     // mikrotik | tenda | huawei | …
+  model         String?
+  firmware      String?
+  address       String                                     // reachable from the NGA
+  apiPort       Int          @default(8728)
+  adapterType   String                                     // adapter key from registry
+  status        RouterStatus @default(UNKNOWN)
+  capabilities  Json                                       // ["CAP_AUTH", …]
+  configuration Json?                                      // adapter-specific extras
+  lastSeenAt    DateTime?
+  lastSyncAt    DateTime?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  credential    RouterCredential?
+  healthSamples RouterHealth[]
+  sessions      Session[]
+  commands      NetworkCommand[]
+  reconciliationReports ReconciliationReport[]
+
+  @@index([status])
+}
+
+model RouterCredential {
+  id          String   @id @default(uuid())
+  routerId    String   @unique
+  router      Router   @relation(fields: [routerId], references: [id], onDelete: Cascade)
+  username    String
+  secretBundle String                                 // AES-256-GCM envelope {password, extras}
+  keyVersion  Int      @default(1)
+  rotatedAt   DateTime @default(now())
+}
+
+model RouterHealth {
+  id          String   @id @default(uuid())
+  routerId    String
+  router      Router   @relation(fields: [routerId], references: [id], onDelete: Cascade)
+  cpu         Float?
+  memory      Float?
+  uptimeS     BigInt?
+  activeUsers Int?
+  txBps       BigInt?
+  rxBps       BigInt?
+  sampledAt   DateTime @default(now())
+
+  @@index([routerId, sampledAt])
+}
+
+// ─────────────────────────── commercial & policy ─────────────────────────────
+model Package {
+  id           String        @id @default(uuid())
+  name         String
+  description  String?
+  priceKes     Int
+  currency     String        @default("KES")
+  durationDays Int
+  serviceType  String        @default("DATA_QUOTA")  // DATA_QUOTA|UNLIMITED|TIME|SPEED|HYBRID|VOUCHER
+  maxDevices   Int           @default(1)
+  priority     Int           @default(3)
+  status       PackageStatus @default(DRAFT)
+  policyId     String?
+  policy       NetworkPolicy? @relation(fields: [policyId], references: [id])
+  sortOrder    Int           @default(0)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  subscriptions Subscription[]
+  payments     Payment[]
+
+  @@index([status, sortOrder])
+}
+
+model NetworkPolicy {
+  id                    String   @id @default(uuid())
+  name                  String
+  description           String?
+  version               Int      @default(1)
+  isActive              Boolean  @default(true)
+  downstreamKbps        Int      @default(1024)
+  upstreamKbps          Int      @default(1024)
+  burstDownstreamKbps   Int?
+  burstUpstreamKbps     Int?
+  burstSeconds          Int?
+  qosPriority           Int      @default(5)
+  dataAllowanceMB       Int?                                  // FUP threshold; null = unlimited
+  postFupDownstreamKbps Int?
+  postFupUpstreamKbps   Int?
+  fupWarnPcts           Json     @default("[80,90]")
+  fupResetPolicy        String   @default("SUBSCRIPTION_PERIOD")
+  expiryBehaviour       String   @default("DEACTIVATE")       // DEACTIVATE|GRACE|RESTRICTED
+  graceMinutes          Int      @default(0)
+  activeHoursStart      String?
+  activeHoursEnd        String?
+  vlanId                Int?
+  dnsServers            Json?
+  devicePolicy          Json?                                  // {maxDevices, macBinding, allowed/blocked}
+  labels                Json?                                  // vendor hints
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+  packages              Package[]
+  overrides             PolicyOverride[]
+  subscriptions         Subscription[]
+}
+
+model PolicyOverride {
+  id               String       @id @default(uuid())
+  customerId       String
+  customer         Customer     @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  policyId         String
+  policy           NetworkPolicy @relation(fields: [policyId], references: [id])
+  reason           String
+  createdByAdminId String?
+  startsAt         DateTime     @default(now())
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  createdAt        DateTime     @default(now())
+
+  @@index([customerId, expiresAt])
+}
+
+// ─────────────────────────── subscription ────────────────────────────────────
+model Subscription {
+  id                  String             @id @default(uuid())
+  customerId          String
+  customer            Customer           @relation(fields: [customerId], references: [id])
+  packageId           String
+  package             Package            @relation(fields: [packageId], references: [id])
+  policyId            String?
+  policy              NetworkPolicy?     @relation(fields: [policyId], references: [id])
+  startTime           DateTime
+  expiryTime          DateTime
+  status              SubscriptionStatus @default(PENDING)
+  provisionStatus     ProvisionStatus    @default(REQUESTED)
+  provisionAttempts   Int                @default(0)
+  lastProvisionError  String?
+  usageBytes          BigInt             @default(0)
+  renewalOfId         String?
+  renewalOf           Subscription?      @relation("RenewalChain", fields: [renewalOfId], references: [id])
+  renewals            Subscription[]     @relation("RenewalChain")
+  paymentId           String?            @unique
+  payment             Payment?           @relation(fields: [paymentId], references: [id])
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
+
+  sessions            Session[]
+  fupState            FUPState?
+  usageRecords        UsageRecord[]
+  desiredState        DesiredNetworkState?
+
+  @@index([customerId, status])
+  @@index([status, expiryTime])
+  @@index([provisionStatus])
+}
+
+// ─────────────────────────── payments ────────────────────────────────────────
+model Payment {
+  id            String        @id @default(uuid())
+  tenantId      String        @default("root")
+  customerId    String?
+  customer      Customer?     @relation(fields: [customerId], references: [id])
+  provider      String        @default("mpesa")
+  amountKes     Int
+  currency      String        @default("KES")
+  status        PaymentStatus @default(INITIATED)
+  idempotencyKey String       @unique
+  packageId     String?
+  package       Package?      @relation(fields: [packageId], references: [id])
+  metadata      Json?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  completedAt   DateTime?
+
+  subscription  Subscription?
+  attempts      PaymentAttempt[]
+
+  @@index([customerId, status])
+  @@index([status, createdAt])
+}
+
+model PaymentAttempt {
+  id          String    @id @default(uuid())
+  paymentId   String
+  payment     Payment   @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  provider    String    @default("mpesa")
+  providerRef String?                              // CheckoutRequestID
+  receipt     String?                              // MpesaReceiptNumber
+  amountKes   Int
+  resultCode  String?
+  resultDesc  String?
+  verified    Boolean   @default(false)            // confirmed via provider Query API
+  rawCallback Json?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@unique([provider, providerRef])
+  @@unique([provider, receipt])
+  @@index([paymentId])
+}
+
+/// Admin-editable payment provider configuration — secrets sealed with the keyring.
+model PaymentProviderConfig {
+  id           String   @id @default(uuid())
+  provider     String   @unique                     // "mpesa" | future providers
+  displayName  String
+  environment  String   @default("sandbox")         // sandbox | production | mock
+  settingsEnc  String                                 // AES-GCM bundle of {consumerKey, consumerSecret, shortcode, passkey}
+  callbackUrl  String?
+  queryVerify  Boolean  @default(true)
+  timeoutMs    Int      @default(15000)
+  retryPolicy  Json     @default("{\"maxAttempts\":3,\"initialDelayMs\":2000,\"multiplier\":2,\"maxDelayMs\":60000}")
+  isActive     Boolean  @default(true)
+  updatedAt    DateTime @updatedAt
+  updatedBy    String?
+}
+
+// ─────────────────────────── sessions & usage ────────────────────────────────
+model Session {
+  id                    String        @id @default(uuid())
+  customerId            String
+  customer              Customer      @relation(fields: [customerId], references: [id])
+  subscriptionId        String?
+  subscription          Subscription? @relation(fields: [subscriptionId], references: [id])
+  deviceId              String?
+  device                Device?       @relation(fields: [deviceId], references: [id])
+  routerId              String?
+  router                Router?       @relation(fields: [routerId], references: [id])
+  ipAddress             String?
+  macAddress            String?
+  username              String?
+  startTime             DateTime      @default(now())
+  lastSeenAt            DateTime?
+  endTime               DateTime?
+  downloadBytes         BigInt        @default(0)
+  uploadBytes           BigInt        @default(0)
+  currentPolicySnapshot Json?
+  status                SessionStatus @default(CREATED)
+  terminationReason     String?
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
+
+  usageRecords          UsageRecord[]
+
+  @@index([customerId, startTime])
+  @@index([status, lastSeenAt])
+  @@index([routerId, status])
+  @@index([macAddress])
+}
+
+model UsageRecord {
+  id               String        @id @default(uuid())
+  sessionId        String
+  session          Session       @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  subscriptionId   String?
+  subscription     Subscription? @relation(fields: [subscriptionId], references: [id])
+  source           String        // ROUTER | AAA | AGENT_DELTA
+  downloadBytes    BigInt
+  uploadBytes      BigInt
+  recordedAt       DateTime      @default(now())
+  reconciliationFlag Json?
+
+  @@index([subscriptionId, recordedAt])
+  @@index([recordedAt])
+}
+
+// ─────────────────────────── FUP ─────────────────────────────────────────────
+model FUPState {
+  id              String    @id @default(uuid())
+  subscriptionId  String    @unique
+  subscription    Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  status          FupStatus @default(NORMAL)
+  usedBytes       BigInt    @default(0)
+  limitBytes      BigInt?
+  periodStart     DateTime  @default(now())
+  periodEnd       DateTime?
+  lastEvaluatedAt DateTime?
+  throttledAt     DateTime?
+  resetAt         DateTime?
+
+  @@index([status])
+}
+
+// ─────────────────────────── network automation ──────────────────────────────
+model NetworkCommand {
+  id             String        @id @default(uuid())
+  routerId       String
+  router         Router        @relation(fields: [routerId], references: [id])
+  kind           String                                   // CommandKind
+  payload        Json                                     // NetworkCommandPayload
+  idempotencyKey String        @unique
+  correlationId  String
+  causationId    String?
+  status         CommandStatus @default(QUEUED)
+  attempts       Int           @default(0)
+  maxAttempts    Int           @default(5)
+  nextAttemptAt  DateTime      @default(now())
+  leaseExpiresAt DateTime?
+  leasedBy       String?
+  lastError      String?
+  result         Json?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+  completedAt    DateTime?
+
+  @@index([status, nextAttemptAt])
+  @@index([routerId, status])
+}
+
+model DesiredNetworkState {
+  id              String   @id @default(uuid())
+  subscriptionId  String   @unique
+  subscription    Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  routerId        String?
+  policySnapshot  Json
+  authorized      Boolean  @default(true)
+  version         Int      @default(1)
+  computedAt      DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+model ReconciliationReport {
+  id          String   @id @default(uuid())
+  routerId    String
+  router      Router   @relation(fields: [routerId], references: [id], onDelete: Cascade)
+  subjectKind String   // ROUTER | SUBSCRIPTION | SESSION
+  subjectId   String
+  drift       Json
+  action      String   // REPAIR_QUEUED | FLAGGED | NONE
+  detectedAt  DateTime @default(now())
+  resolvedAt  DateTime?
+
+  @@index([routerId, detectedAt])
+}
+
+// ─────────────────────────── platform services ───────────────────────────────
+model Notification {
+  id        String   @id @default(uuid())
+  customerId String?
+  customer  Customer? @relation(fields: [customerId], references: [id])
+  type      String   // PAYMENT_CONFIRMED | FUP_WARNING | FUP_REACHED | EXPIRY_WARNING | …
+  channel   String   // SMS | EMAIL | PUSH | WHATSAPP | DASHBOARD
+  subject   String
+  body      String
+  status    String   @default("PENDING")               // PENDING | SENT | FAILED
+  sentAt    DateTime?
+  error     String?
+  metadata  Json?
+  createdAt DateTime @default(now())
+
+  @@index([status, createdAt])
+  @@index([customerId, createdAt])
+}
+
+model NotificationTemplate {
+  id        String   @id @default(uuid())
+  key       String   @unique    // payment.confirmed | fup.warning | expiry.warning | …
+  channel   String   @default("SMS")
+  subject   String?
+  body      String                                // {{name}} {{package}} {{amountKes}} placeholders
+  isActive  Boolean  @default(true)
+  updatedAt DateTime @updatedAt
+  updatedBy String?
+  @@index([isActive])
+}
+
+model AuditLog {
+  id            String    @id @default(uuid())
+  seq           BigInt    @unique
+  actorType     String    // ADMIN | CUSTOMER | SYSTEM | AGENT | PROVIDER (polymorphic — no FK by design)
+  actorId       String?
+  action        String
+  resourceType  String
+  resourceId    String
+  beforeState   Json?
+  afterState    Json?
+  result        String    @default("SUCCESS")
+  sourceIp      String?
+  userAgent     String?
+  correlationId String?
+  prevHash      String
+  entryHash     String
+  createdAt     DateTime  @default(now())
+
+  @@index([resourceType, resourceId])
+  @@index([actorType, actorId])
+  @@index([createdAt])
+}
+
+model EventOutbox {
+  id             String   @id @default(uuid())
+  eventId        String   @unique
+  eventType      String
+  topic          String
+  aggregateType  String
+  aggregateId    String
+  correlationId  String
+  causationId    String?
+  payload        Json
+  published      Boolean  @default(false)
+  publishAttempts Int     @default(0)
+  publishedAt    DateTime?
+  createdAt      DateTime @default(now())
+
+  @@index([published, createdAt])
+}
+
+model EventLog {
+  id            String   @id @default(uuid())
+  eventId       String
+  eventType     String
+  topic         String
+  consumerGroup String
+  deliveryCount Int      @default(1)
+  payload       Json?
+  error         String?
+  processedAt   DateTime @default(now())
+
+  @@unique([eventId, consumerGroup])
+  @@index([eventType, processedAt])
+  @@index([consumerGroup, processedAt])
+}
+
+model JobRecord {
+  id          String    @id @default(uuid())
+  jobType     String
+  status      JobStatus @default(QUEUED)
+  trigger     String    @default("CRON")               // CRON | MANUAL | EVENT
+  startedAt   DateTime?
+  completedAt DateTime?
+  attempt     Int       @default(1)
+  claimedBy   String?
+  sweepCursor DateTime?
+  result      Json?
+  error       String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([jobType, status])
+  @@index([status, createdAt])
+}
+
+model Alert {
+  id          String    @id @default(uuid())
+  ruleKey     String    // ROUTER_OFFLINE | AGENT_MISSING | PROVISION_FAILURE_RATE | PAYMENT_GATEWAY_DOWN | …
+  severity    String    @default("WARNING")            // INFO | WARNING | CRITICAL
+  subjectKind String?   // ROUTER | SUBSCRIPTION | PAYMENT | AGENT
+  subjectId   String?
+  message     String
+  status      String    @default("OPEN")               // OPEN | ACK | RESOLVED
+  openedAt    DateTime  @default(now())
+  acknowledgedAt DateTime?
+  acknowledgedBy String?
+  resolvedAt  DateTime?
+  metadata    Json?
+
+  @@index([status, severity])
+  @@index([ruleKey, status])
+}
+
+model AgentIdentity {
+  id          String    @id @default(uuid())
+  name        String    @unique
+  siteId      String?
+  publicKey   String                                     // ed25519 SPKI base64
+  tokenVersion Int      @default(1)
+  lastSeenAt  DateTime?
+  enrolledAt  DateTime  @default(now())
+  revokedAt   DateTime?
+  metadata    Json?
+}
+
+model SystemSetting {
+  key        String   @id                                // dotted: jobs.expiry.intervalSec …
+  value      Json
+  description String?
+  updatedBy  String?
+  updatedAt  DateTime @updatedAt
+}
+
+model ApiRouteMetric {
+  id         String   @id @default(uuid())
+  route      String
+  method     String
+  status     Int
+  durationMs Int
+  createdAt  DateTime @default(now())
+  @@index([route, createdAt])
+}
